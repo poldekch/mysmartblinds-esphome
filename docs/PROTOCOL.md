@@ -4,6 +4,8 @@ This describes everything the official Android app (versions 2.4.5, 2.6.1 and
 3.0.2, all identical at the protocol level) can do with a motor over
 Bluetooth. It was worked out from the app's code, for interoperability with
 motors the owner bought, and checked against real motors where marked.
+The procedures built on it (factory reset, pairing, calibration, clearing
+the schedule) are in [PROCEDURES.md](PROCEDURES.md).
 
 **How sure each part is:**
 
@@ -56,9 +58,13 @@ Motors advertise the service UUID `1400` together with service data under the
 | `0x01` | "pulled": ready to pair. The app's add-blind screen looks for this. |
 | `0x00` | not paired |
 
-Two things are still unknown (guess):
-- **What sets the "pulled" state.** The name suggests pulling the wand, maybe
-  with a long pull or hold.
+The app's add-blind screen says "Pull once on the tilt wand/cord of the
+blind you'd like to pair to", so a single wand pull sets the "pulled" state
+(app). The app's manual factory reset is in
+[PROCEDURES.md](PROCEDURES.md#3a-manual-reset-with-the-wand-app-help-text).
+
+Still unknown (guess):
+- **How long the "pulled" state lasts.**
 - **How the passkey is generated.** It is probably random, created by the
   motor at a factory reset.
 

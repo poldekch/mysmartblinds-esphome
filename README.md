@@ -54,7 +54,9 @@ wand.
 The full protocol as the official app uses it (status bits, pairing,
 calibration, the motor's own schedule and sun tracking, energy savings) is
 written up in [docs/PROTOCOL.md](docs/PROTOCOL.md), with each part marked as
-verified on hardware or taken from the app only.
+verified on hardware or taken from the app only. Step-by-step procedures for
+factory reset, pairing (getting a new key), calibration and clearing old app
+schedules are in [docs/PROCEDURES.md](docs/PROCEDURES.md).
 
 ### Designed to drop into an existing device
 
