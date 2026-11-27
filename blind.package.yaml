@@ -19,12 +19,17 @@
 #             blind_key:  "000000000000"        # key exactly as in the keys dump
 #             sticky_blind: true                # optional, default false (see below)
 #
+# Closed ends: the Close position setting is the blind's closed end on its
+# side (e.g. 180 for a blind that is fully closed there); the other side
+# keeps the motor's own end (0 or 200). No move goes past either end.
+#
 # sticky_blind: for a motor that sometimes jams when closed and only frees
 # itself after a small further move toward closed. When true, no move ever
-# goes closer than 3 steps to either end (0 -> 3, 200 -> 197, also enforced on
-# the Open/Close position settings), and opening from a closed blind first
-# nudges it to the full-close end on the side of the Close position setting
-# (0 or 200), waits 1 s, then moves to the target - all on one connection.
+# goes closer than 3 steps to either end (Close position 180 -> 177, 25 -> 28;
+# the other side 0 -> 3 or 200 -> 197; also enforced on the Open and Too-hot
+# position settings), and opening from a closed blind first nudges it to the
+# end it is closed at (the Close position, or 0 / 200 on the other side),
+# waits 1 s, then moves to the target - all on one connection.
 #
 # (A local copy works the same way: `blind_office: !include { file:
 # blind.package.yaml, vars: {...} }`.)
@@ -91,14 +96,16 @@ substitutions:
 
 globals:
   # Steps kept clear of each end: 3 for a sticky blind (sticky_blind: true),
-  # else 0. Moves are limited to [margin, 200 - margin].
+  # else 0. Moves are limited to [bottom + margin, top - margin], where the
+  # Close position is the end (bottom or top) on its side and the other end
+  # is 0 or 200.
   - id: ${blind_id}_margin
     type: int
     restore_value: false
     # Decided in C++ (globals need a string, and a Jinja expression here would
     # turn into an integer). Accepts true / True / "true".
     initial_value: 'strcasecmp("${sticky_blind}", "true") == 0 ? 3 : 0'
-  # Sticky blinds only: full-close position (0 or 200) to write before the
+  # Sticky blinds only: full-close position (an end) to write before the
   # target, followed by a 1 s pause; -1 = no nudge for this move.
   - id: ${blind_id}_nudge
     type: int
@@ -219,7 +226,8 @@ globals:
     initial_value: 'false'
   # Positions used by the cover's open / close actions ("smart" open/close),
   # set via the number entities below and kept across reboots. The close
-  # position also decides which way the tilt slider closes (above or below 100).
+  # position also decides which way the tilt slider closes (above or below 100)
+  # and is the blind's closed end on that side (a sticky blind stops 3 short).
   - id: ${blind_id}_open_pos
     type: int
     restore_value: true
@@ -560,11 +568,14 @@ script:
                 service_uuid: '00001400-1212-efde-1600-785feabcd123'
                 characteristic_uuid: '00001603-1212-efde-1600-785feabcd123'
                 value: !lambda |-
-                  const int m = id(${blind_id}_margin);
-                  auto clamp = [m](int p) { return (uint8_t) std::max(m, std::min(200 - m, p)); };
+                  const int cp = id(${blind_id}_close_pos);
+                  const int top = cp >= 100 ? std::max(101, std::min(200, cp)) : 200;
+                  const int bottom = cp < 100 ? std::max(0, std::min(99, cp)) : 0;
+                  const int lo = bottom + id(${blind_id}_margin), hi = top - id(${blind_id}_margin);
+                  auto clamp = [lo, hi](int p) { return (uint8_t) std::max(lo, std::min(hi, p)); };
                   uint32_t ref = (uint32_t) (id(${blind_id}_time).now().timestamp - 978307200);
                   uint8_t open = clamp(id(${blind_id}_open_pos));
-                  uint8_t close = clamp(id(${blind_id}_close_pos));
+                  uint8_t close = clamp(cp);
                   float temp_c = id(${blind_id}_hot_temperature).state;
                   if (std::isnan(temp_c)) temp_c = 28.0f;
                   int16_t temp = (int16_t) lroundf(std::max(16.0f, std::min(40.0f, temp_c)) * 10.0f);
@@ -907,7 +918,8 @@ script:
           then:
             - script.execute: ${blind_id}_send
 
-  # Move to a raw position byte (0..200, limited to [margin, 200 - margin]),
+  # Move to a raw position byte (0..200, limited to [bottom + margin,
+  # top - margin]; see ${blind_id}_margin),
   # fast or silent. A fast move shows the target in the cover right away; a
   # silent one shows each step as it goes. Any new move replaces one in
   # progress, including a silent one.
@@ -919,14 +931,16 @@ script:
     then:
       - lambda: |-
           const int m = id(${blind_id}_margin);
-          int p = std::max(m, std::min(200 - m, pos));
+          const int cp = id(${blind_id}_close_pos);
+          const int top = cp >= 100 ? std::max(101, std::min(200, cp)) : 200;
+          const int bottom = cp < 100 ? std::max(0, std::min(99, cp)) : 0;
+          int p = std::max(bottom + m, std::min(top - m, pos));
           // Sticky blind: if it is closed (within 5 steps of an end) and this
-          // move opens it further, nudge to full close first, on the side of
-          // the Close position setting.
+          // move opens it further, nudge to that end first.
           int last = id(${blind_id}_last_pos);
           id(${blind_id}_nudge) = -1;
-          if (m > 0 && last >= 0 && (last <= 5 || last >= 195) && abs(p - 100) < abs(last - 100)) {
-            id(${blind_id}_nudge) = id(${blind_id}_close_pos) >= 100 ? 200 : 0;
+          if (m > 0 && last >= 0 && (last <= bottom + 5 || last >= top - 5) && abs(p - 100) < abs(last - 100)) {
+            id(${blind_id}_nudge) = last >= 100 ? top : bottom;
           }
           id(${blind_id}_gen)++;
           id(${blind_id}_target) = (uint8_t) p;
@@ -941,9 +955,10 @@ script:
           }
 
   # Publish a raw position (0..200) as the cover's state. Tilt is how open the
-  # slats are: 1.0 at 100 (flat), 0.0 at either closed end (0 or 200). Within
-  # 5 steps of an end the cover counts as closed. The operation (idle /
-  # opening / closing) comes from ${blind_id}_op.
+  # slats are: 1.0 at 100 (flat), 0.0 at either closed end (the Close
+  # position on its side, 0 or 200 on the other). Within 5 steps of an end
+  # the cover counts as closed. The operation (idle / opening / closing)
+  # comes from ${blind_id}_op.
   - id: ${blind_id}_show
     mode: queued
     parameters:
@@ -952,11 +967,16 @@ script:
       - lambda: |-
           if (pos < 0) return;
           id(${blind_id}_last_pos) = pos;
-          float tilt = 1.0f - fabsf((float) pos - 100.0f) / 100.0f;
+          const int cp = id(${blind_id}_close_pos);
+          const int top = cp >= 100 ? std::max(101, std::min(200, cp)) : 200;
+          const int bottom = cp < 100 ? std::max(0, std::min(99, cp)) : 0;
+          float tilt = pos >= 100 ? (float) (top - pos) / (float) (top - 100)
+                                  : (float) (pos - bottom) / (float) (100 - bottom);
           tilt = std::max(0.0f, std::min(1.0f, tilt));
+          bool closed = pos <= bottom + 5 || pos >= top - 5;
           auto *c = id(${blind_id}_cover);
-          c->tilt = tilt;
-          c->position = tilt <= 0.05f ? COVER_CLOSED : COVER_OPEN;
+          c->tilt = closed ? 0.0f : tilt;
+          c->position = closed ? COVER_CLOSED : COVER_OPEN;
           c->current_operation = (cover::CoverOperation) id(${blind_id}_op);
           c->publish_state();
 
@@ -1011,13 +1031,14 @@ cover:
           pos: !lambda 'return id(${blind_id}_close_pos);'
           silent: false
     # tilt is 0.0 (closed) .. 1.0 (flat); it closes toward the side of the
-    # close position (200 side if it is >= 100, else 0 side).
+    # close position (200 side if it is >= 100, else 0 side), 0.0 being the
+    # close position itself (a sticky blind then stops 3 short of it).
     tilt_action:
       - script.execute:
           id: ${blind_id}_move
           pos: !lambda |-
-            int dir = id(${blind_id}_close_pos) >= 100 ? 1 : -1;
-            return 100 + dir * (int) lroundf((1.0f - tilt) * 100.0f);
+            int cp = id(${blind_id}_close_pos);
+            return 100 + (int) lroundf((1.0f - tilt) * (cp - 100));
           silent: false
 
 sensor:
@@ -1501,7 +1522,8 @@ number:
     name: "${blind_name} Open position"
     icon: mdi:blinds-open
     entity_category: config
-    # A sticky blind keeps 3 steps clear of each end.
+    # A sticky blind keeps 3 steps clear of each end; it is also limited to
+    # the Close position on that side.
     min_value: ${ 3 if (sticky_blind | string | lower) == "true" else 0 }
     max_value: ${ 197 if (sticky_blind | string | lower) == "true" else 200 }
     step: 1
@@ -1509,7 +1531,10 @@ number:
     update_interval: 60s
     lambda: |-
       const int m = id(${blind_id}_margin);
-      return std::max(m, std::min(200 - m, id(${blind_id}_open_pos)));
+      const int cp = id(${blind_id}_close_pos);
+      const int top = cp >= 100 ? std::max(101, std::min(200, cp)) : 200;
+      const int bottom = cp < 100 ? std::max(0, std::min(99, cp)) : 0;
+      return std::max(bottom + m, std::min(top - m, id(${blind_id}_open_pos)));
     set_action:
       - lambda: 'id(${blind_id}_open_pos) = (int) x;'
       - component.update: ${blind_id}_open_position
@@ -1519,15 +1544,14 @@ number:
     name: "${blind_name} Close position"
     icon: mdi:blinds
     entity_category: config
-    # A sticky blind keeps 3 steps clear of each end (0 -> 3, 200 -> 197).
-    min_value: ${ 3 if (sticky_blind | string | lower) == "true" else 0 }
-    max_value: ${ 197 if (sticky_blind | string | lower) == "true" else 200 }
+    # The blind's closed end on this side: no move goes past it, and a sticky
+    # blind closes 3 steps short of it (180 -> 177, 200 -> 197, 0 -> 3).
+    min_value: 0
+    max_value: 200
     step: 1
     mode: box
     update_interval: 60s
-    lambda: |-
-      const int m = id(${blind_id}_margin);
-      return std::max(m, std::min(200 - m, id(${blind_id}_close_pos)));
+    lambda: 'return std::max(0, std::min(200, id(${blind_id}_close_pos)));'
     set_action:
       - lambda: 'id(${blind_id}_close_pos) = (int) x;'
       - component.update: ${blind_id}_close_position
@@ -1574,6 +1598,8 @@ number:
     name: "${blind_name} Too-hot position"
     icon: mdi:blinds
     entity_category: config
+    # Limited when written to the motor: never past the Close position on its
+    # side, and 3 steps short of each end on a sticky blind.
     min_value: ${ 3 if (sticky_blind | string | lower) == "true" else 0 }
     max_value: ${ 197 if (sticky_blind | string | lower) == "true" else 200 }
     step: 1
@@ -1619,7 +1645,8 @@ time:
 
 # Home Assistant actions for automations, merged into the device's api:
 # block: esphome.<device>_<blind_id>_move / _silent_move, each taking a raw
-# position 0-200 (100 = flat; limited to 3-197 on a sticky blind).
+# position 0-200 (100 = flat; never past the Close position on its side, and
+# 3 steps short of each end on a sticky blind).
 api:
   actions:
     - action: ${blind_id}_move

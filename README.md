@@ -136,16 +136,24 @@ rename the buttons in Home Assistant if you like.
 | the cover's **close** | moves to **Close position** | |
 | the cover's **tilt** slider | 100% = flat, 0% = closed toward the side of **Close position** | |
 | Open position | "smart open": e.g. `80` or `120` to angle the slats for more light | `100`, config |
-| Close position | "smart close": `200` closes room edge up, `0` room edge down | `200`, config |
-| Close (0 side), Open flat, Close (200 side) | buttons: move straight to `0`, `100`, `200`, ignoring the settings | |
+| Close position | "smart close": `200` closes room edge up, `0` room edge down; also the blind's closed end on that side (see below) | `200`, config |
+| Close (0 side), Open flat, Close (200 side) | buttons: move straight to `0`, `100`, `200`, ignoring the settings (but never past **Close position** on its side) | |
 | Reported position (raw) | the position the motor reports, `0`–`200` | enabled |
 
+**Close position is also the limit on its side.** If a blind is already
+fully closed before `200` (or `0`), set **Close position** to where it closes,
+e.g. `180`: no move then goes past it (buttons, tilt slider, the
+`<blind_id>_move` actions, **Open position** and **Too-hot position**), and
+the tilt slider's 0% is `180`. The other side keeps the motor's own end
+(`0` here).
+
 The cover's state comes from the motor's reported position, converted to
-tilt as `1 - |position - 100| / 100`: 100% at flat, 0% at either closed end,
-and "closed" within 5 steps of an end. It updates on every connection, so a
-wand move shows up at the next refresh. A move from Home Assistant shows the
-target immediately. Open and close stay available at all times, since the
-blind can be moved behind Home Assistant's back.
+tilt: 100% at flat, 0% at either closed end (**Close position** on its side,
+`0` or `200` on the other), linear in between, and "closed" within 5 steps of
+an end. It updates on every connection, so a wand move shows up at the next
+refresh. A move from Home Assistant shows the target immediately. Open and
+close stay available at all times, since the blind can be moved behind Home
+Assistant's back.
 
 ### Sticky blinds
 
@@ -164,14 +172,17 @@ blind's `vars:` (other blinds are unaffected):
 
 With it enabled:
 
-- **Closing stops 3 steps short of each end**: `200` becomes `197` and `0`
-  becomes `3`. This applies to the cover's close, the tilt slider and the
-  Close buttons. **Open position** and **Close position** only accept
-  `3`–`197`.
+- **Closing stops 3 steps short of each end.** On the side of **Close
+  position**, the end is the Close position itself: `200` closes at `197`,
+  `180` at `177`, `0` at `3`, `25` at `28`. The other side's end is `0` or
+  `200`, so it stops at `3` or `197`. This applies to the cover's close, the
+  tilt slider, the Close buttons and the actions. **Open position** and
+  **Too-hot position** are held inside the same limits.
 - **Opening from closed nudges first.** If the blind is closed (within 5
   steps of an end) and a move opens it (Open, the tilt slider or **Open
-  flat**), the package first moves it to full close on the side of **Close
-  position** (`200` if it is 100 or more, else `0`), waits 1 second, then
+  flat**), the package first moves it to the end it is closed at (the
+  **Close position**, e.g. `180`, or `0` / `200` on the other side), waits
+  1 second, then
   moves to the target. It all happens on one connection. The log shows
   `Sticky blind: nudging to 200 before moving to 100`.
 - **No nudge when it's already open.** If the blind isn't closed, moves go
@@ -253,7 +264,8 @@ the device name turned into underscores:
     position: 80
 ```
 
-Positions are raw (`0`–`200`, `100` = flat; `3`–`197` on a sticky blind) and
+Positions are raw (`0`–`200`, `100` = flat; never past **Close position** on
+its side, and 3 steps short of each end on a sticky blind) and
 follow the same rules as the buttons. The package adds these actions to your
 device's `api:` block; they merge with any actions you already have.
 
@@ -269,7 +281,7 @@ or Home Assistant is down.
 |---|---|---|
 | Too-hot mode | switch: turn the motor's rule on or off | off, config |
 | Too-hot temperature | the set point, `16`–`40` °C (the app's range) | `28`, config |
-| Too-hot position | where the blind goes when it's too hot (raw `0`–`200`; `3`–`197` on a sticky blind) | `200`, config |
+| Too-hot position | where the blind goes when it's too hot (raw `0`–`200`; never past **Close position** on its side, 3 steps short of each end on a sticky blind) | `200`, config |
 | Too-hot resume | switch: go back to the previous position once 3 °C cooler | on, config |
 | Too-hot active | the motor reports that the rule has taken over | |
 
